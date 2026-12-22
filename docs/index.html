@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkillFM: Generating Skills for LLM Agents via Latent Flow Matching</title>
+<meta name="description" content="SkillFM writes a task-specific skill for an LLM agent in one flow step, with no skill bank to search at test time.">
+<link rel="canonical" href="https://lulushang999.github.io/SkillFM/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lulushang999.github.io/SkillFM/">
+<meta property="og:title" content="SkillFM: Generating Skills for LLM Agents via Latent Flow Matching">
+<meta property="og:description" content="Give it a task. One flow step turns noise into a skill the agent can read. No retrieval at test time.">
+<meta property="og:image" content="https://lulushang999.github.io/SkillFM/assets/figs/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="citation_title" content="SkillFM: Generating Skills for LLM Agents via Latent Flow Matching">
+<meta name="citation_author" content="Zhang, Zuming">
+<meta name="citation_author" content="He, Jie">
+<meta name="citation_author" content="Zhang, Yizhe">
+<meta name="citation_author" content="Pan, Jeff Z.">
+<meta name="citation_arxiv_id" content="2609.39382">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+
+<header class="hero">
+  <h1>SkillFM: Generating Skills for LLM Agents via Latent Flow Matching</h1>
+  <p class="authors"><span>Zuming Zhang<sup>1*</sup>,</span> <span>Jie He<sup>2*</sup>,</span> <span>Yizhe Zhang<sup>3</sup>,</span> <span>Jeff Z. Pan<sup>2†</sup></span></p>
+  <p class="affils"><span><sup>1</sup>Nanyang Technological University</span> <span><sup>2</sup>University of Edinburgh</span> <span><sup>3</sup>Meta</span></p>
+  <p class="marks"><sup>*</sup>Equal contribution. <sup>†</sup>Corresponding author.</p>
+  <p class="venue">ICLR 2027</p>
+  <nav class="links" aria-label="Paper links">
+    <a class="main" href="https://arxiv.org/abs/2609.39382">Paper</a>
+    <a href="https://github.com/lulushang999/SkillFM">Code</a>
+    <a href="https://huggingface.co/lulushang/SkillFM">Weights</a>
+    <a href="https://github.com/lulushang999/SkillFM/tree/main/data/skills">Training skills</a>
+    <a href="#citation">BibTeX</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- Video slot: add the file as assets/skillfm-demo.mp4, set it as the src, and remove "hidden". -->
+<section class="video" id="video" hidden aria-label="Video">
+  <video controls playsinline preload="metadata"></video>
+</section>
+
+<section class="stage" id="demo" aria-label="Animation of SkillFM generating a skill">
+  <div class="board">
+    <div class="pane pane-task">
+      <h3>Task</h3>
+      <p class="instruction" id="stage-task">heat some egg and put it in diningtable.</p>
+      <div class="enc">
+        <p>A frozen encoder turns the task into a condition <i>q</i></p>
+        <div class="qbar" id="stage-q" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div class="pane pane-latent">
+      <h3>Latent space</h3>
+      <canvas id="stage-canvas" role="img" aria-label="A noise sample moves in one straight step to the group of skill codes for heating tasks, then lands on the unit sphere."></canvas>
+      <p class="eq" id="stage-eq"><i>y</i><sub>0</sub> = <i>y</i><sub>1</sub> − <i>u</i><sub>θ</sub>(<i>y</i><sub>1</sub>, 0, 1, <i>q</i>)</p>
+    </div>
+    <div class="pane pane-skill">
+      <h3>Generated skill</h3>
+      <div class="prefix" id="stage-prefix" aria-hidden="true"></div>
+      <dl class="fields">
+        <dt>when_to_use</dt><dd id="stage-when_to_use"></dd>
+        <dt>high_level_guidance</dt><dd id="stage-high_level_guidance"></dd>
+        <dt>low_level_guidance</dt><dd id="stage-low_level_guidance"></dd>
+      </dl>
+    </div>
+    <div class="pane pane-actor">
+      <h3>Frozen agent <small>reads the skill and acts</small></h3>
+      <ol class="acts">
+        <li><span>take egg 1</span> <span>from garbagecan 1</span></li>
+        <li><span>go to</span> <span>microwave 1</span></li>
+        <li><span>heat egg 1</span> <span>with microwave 1</span></li>
+        <li><span>go to</span> <span>diningtable 1</span></li>
+        <li><span>move egg 1</span> <span>to diningtable 1</span></li>
+      </ol>
+    </div>
+  </div>
+  <div class="transport">
+    <button class="play" id="stage-play" type="button">Play</button>
+    <div class="phases">
+      <button type="button">Read the task</button>
+      <button type="button">Draw noise</button>
+      <button type="button">Flow, in one step</button>
+      <button type="button">Decode to text</button>
+      <button type="button">Act</button>
+    </div>
+  </div>
+  <p class="note">Schematic of inference on an ALFWorld task. The skill text is excerpted from the decoded output in Figure 5 of the paper. The actions follow the route stored with the same instruction in the training library (<code>alfworld_000034</code>). In the latent panel, the arrow is the single step SkillFM takes and the dashed line is the curved path it replaces; positions are illustrative.</p>
+</section>
+
+<section id="overview">
+  <h2>Skills without a skill bank at test time</h2>
+  <div class="duo">
+    <p>LLM agents do better with skills: short written procedures that say when a strategy applies and how to carry it out. Most systems store skills in a bank and retrieve one for each task. As the bank grows, similar entries compete, and whether an entry helps only shows up on later tasks.</p>
+    <p>SkillFM learns to write the skill instead. A codec places textual skills in a continuous latent space, and a conditional flow model learns which region of that space each task calls for. At test time, one flow step takes Gaussian noise to a skill code, and an LLM decoder turns the code into plain text. The agent that reads it stays frozen, so the same generator works with GPT, Llama, Mistral and Qwen actors.</p>
+  </div>
+</section>
+
+<section id="trajectory">
+  <h2>Watch a skill take shape</h2>
+  <p class="prose">What does the decoder say if you stop the flow early? Drag from noise to the finished code. The text starts as repeated output with the wrong appliance and ends as a procedure the agent can follow.</p>
+  <div class="traj">
+    <div class="traj-left">
+      <div class="plot"><canvas id="traj-canvas" role="img" aria-label="Path from Gaussian noise at t = 1 to a skill code at t = 0, with six decoded stops."></canvas></div>
+      <div class="traj-ctl">
+        <input id="traj-t" type="range" min="0" max="1" step="0.01" value="0" aria-label="Flow time, from noise to skill code">
+        <div class="ticks" id="traj-ticks"></div>
+        <div class="row"><button class="play" id="traj-play" type="button">Play</button><p>Flow time <i>t</i>, for the task “heat some egg and put it in diningtable.”</p></div>
+      </div>
+    </div>
+    <div class="traj-right" aria-live="polite">
+      <p class="verdict" id="traj-verdict"></p>
+      <dl class="fields">
+        <dt>when_to_use</dt><dd id="traj-w"></dd>
+        <dt>high_level_guidance</dt><dd id="traj-h"></dd>
+        <dt>low_level_guidance</dt><dd id="traj-l"></dd>
+      </dl>
+    </div>
+  </div>
+  <p class="note">Verbatim excerpts from Figure 5 of the paper; “…” marks omissions. <mark class="bad">Underlined red</mark> marks a procedural error and <mark class="good">green</mark> a recovered constraint. This five-step path is a diagnostic. All reported results use a single step, and individual trajectories can plateau or regress along the way.</p>
+</section>
+
+<section id="method">
+  <h2>How it works</h2>
+  <p class="prose">Training has two stages. The codec learns to compress a skill to a single vector and rebuild the text from it. The flow network then learns to reach those vectors from noise, given the task. We train it with <a href="https://arxiv.org/abs/2512.02012">improved MeanFlow</a>, which predicts the average velocity over an interval, so one evaluation covers the whole path.</p>
+  <figure class="fig"><div class="scroll">
+<svg class="method" viewBox="0 0 1040 594" role="img" aria-label="Three rows. Stage 1 trains a codec: encoder, unit-norm skill code, projector to 16 prefixes, and decoder, with a reconstruction loss. Stage 2 freezes the codec and trains a flow network conditioned on the task to predict average velocity between noise and codes. Inference draws noise, runs the flow network once, decodes the code into a readable skill, and hands it to a frozen actor."><defs><marker id="ah" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#5A6377"/></marker></defs>
+<rect x="760" y="2" width="22" height="15" fill="#16203A"/><rect x="908" y="2" width="22" height="15" fill="#fff" stroke="#16203A" stroke-width="1.5"/>
+<text x="790" y="15" font-size="14" fill="#16203A" font-weight="500" text-anchor="start">Trained here</text>
+<text x="938" y="15" font-size="14" fill="#16203A" font-weight="500" text-anchor="start">Frozen</text>
+<text x="0" y="66" font-size="17" fill="#16203A" font-weight="700" text-anchor="start">Stage 1: codec</text>
+<text x="0" y="88" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">Skills become codes</text>
+<text x="0" y="106" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">that decode back to text.</text>
+<path d="M200 64h54l16 16v52h-70Z" fill="#EDF6F4" stroke="#14786A" stroke-width="1.5" stroke-linejoin="round"/><path d="M254 64v16h16" fill="none" stroke="#14786A" stroke-width="1.5"/>
+<path d="M210 92h42" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M210 102h50" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M210 112h34" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<text x="235" y="150" font-size="14" fill="#14786A" font-weight="650" text-anchor="middle">Skill</text>
+<path d="M274 98L300 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M304 67.0L408 78.0L408 118.0L304 129.0Z" fill="#16203A" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="356.0" y="98" font-size="14.5" fill="#fff" font-weight="650" text-anchor="middle">Encoder</text>
+<text x="356.0" y="115" font-size="13" fill="#fff" font-weight="450" text-anchor="middle">LoRA</text>
+<path d="M412 98L438 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<circle cx="470" cy="98" r="27" fill="#F4F2FC" stroke="#5B43B8" stroke-width="1.5"/><ellipse cx="470" cy="98" rx="27" ry="10" fill="none" stroke="#C9C0EC"/><ellipse cx="470" cy="98" rx="10" ry="27" fill="none" stroke="#C9C0EC"/><circle cx="483" cy="86" r="5" fill="#5B43B8"/>
+<text x="470" y="144" font-size="14" fill="#5B43B8" font-weight="650" text-anchor="middle">Skill code</text>
+<text x="470" y="160" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">unit norm, d = 2,560</text>
+<path d="M500 98L532 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M536 75.0h98v46h-98Z" fill="#16203A" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="585.0" y="103" font-size="14.5" fill="#fff" font-weight="650" text-anchor="middle">Projector</text>
+<path d="M638 98L664 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="668" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="673" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="678" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="683" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="688" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="693" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="698" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="703" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="708" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="713" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="718" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="723" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="728" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="733" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="738" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<rect x="743" y="78" width="3" height="40" fill="#5B43B8" opacity=".7"/>
+<text x="707" y="144" font-size="14" fill="#5B43B8" font-weight="650" text-anchor="middle">16 prefixes</text>
+<path d="M750 98L776 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M780 78.0L884 67.0L884 129.0L780 118.0Z" fill="#16203A" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="832.0" y="98" font-size="14.5" fill="#fff" font-weight="650" text-anchor="middle">Decoder</text>
+<text x="832.0" y="115" font-size="13" fill="#fff" font-weight="450" text-anchor="middle">LoRA</text>
+<path d="M888 98L914 98" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M918 64h54l16 16v52h-70Z" fill="#EDF6F4" stroke="#14786A" stroke-width="1.5" stroke-linejoin="round"/><path d="M972 64v16h16" fill="none" stroke="#14786A" stroke-width="1.5"/>
+<path d="M928 92h42" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M928 102h50" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M928 112h34" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<text x="953" y="150" font-size="14" fill="#14786A" font-weight="650" text-anchor="middle">Rebuilt skill</text>
+<path d="M235 60V42H953V58" fill="none" stroke="#5A6377" stroke-width="1.3" stroke-dasharray="4 4"/>
+<rect x="522" y="32" width="146" height="20" fill="#fff"/>
+<text x="595" y="47" font-size="14" fill="#5A6377" font-weight="550" text-anchor="middle">Reconstruction loss</text>
+<text x="832" y="160" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">also reads the task</text>
+<path d="M0 184H1040" stroke="#DCE0EA"/>
+<text x="0" y="228" font-size="17" fill="#16203A" font-weight="700" text-anchor="start">Stage 2: flow</text>
+<text x="0" y="250" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">A conditional transformer</text>
+<text x="0" y="268" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">learns average velocity</text>
+<text x="0" y="286" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">from noise to codes.</text>
+<g fill="#7B849A" opacity=".75"><circle cx="232.4" cy="240.6" r="1.7"/><circle cx="227.4" cy="239.5" r="1.7"/><circle cx="241.3" cy="240.1" r="1.7"/><circle cx="247.6" cy="227.1" r="1.7"/><circle cx="232.7" cy="228.9" r="1.7"/><circle cx="224.2" cy="234.2" r="1.7"/><circle cx="234.2" cy="240.2" r="1.7"/><circle cx="237.1" cy="258.3" r="1.7"/><circle cx="240.6" cy="220.1" r="1.7"/><circle cx="234.0" cy="229.8" r="1.7"/><circle cx="226.8" cy="249.1" r="1.7"/><circle cx="229.8" cy="216.5" r="1.7"/><circle cx="235.1" cy="233.1" r="1.7"/><circle cx="220.3" cy="226.8" r="1.7"/><circle cx="225.7" cy="235.8" r="1.7"/><circle cx="227.7" cy="236.7" r="1.7"/><circle cx="250.4" cy="228.0" r="1.7"/><circle cx="223.9" cy="233.5" r="1.7"/><circle cx="243.0" cy="228.9" r="1.7"/><circle cx="246.3" cy="222.9" r="1.7"/><circle cx="221.7" cy="235.5" r="1.7"/><circle cx="223.4" cy="229.8" r="1.7"/><circle cx="236.5" cy="243.2" r="1.7"/><circle cx="233.1" cy="233.3" r="1.7"/><circle cx="245.4" cy="240.0" r="1.7"/><circle cx="229.6" cy="248.1" r="1.7"/><circle cx="223.0" cy="237.6" r="1.7"/><circle cx="238.6" cy="235.9" r="1.7"/><circle cx="226.3" cy="239.5" r="1.7"/><circle cx="226.6" cy="230.0" r="1.7"/><circle cx="221.8" cy="249.0" r="1.7"/><circle cx="226.5" cy="247.5" r="1.7"/><circle cx="235.8" cy="233.4" r="1.7"/><circle cx="238.7" cy="238.7" r="1.7"/><circle cx="233.3" cy="222.2" r="1.7"/><circle cx="232.7" cy="244.9" r="1.7"/><circle cx="236.9" cy="246.0" r="1.7"/><circle cx="246.9" cy="240.1" r="1.7"/><circle cx="251.7" cy="220.9" r="1.7"/><circle cx="229.6" cy="210.8" r="1.7"/><circle cx="240.2" cy="236.9" r="1.7"/><circle cx="248.9" cy="232.3" r="1.7"/><circle cx="211.7" cy="248.8" r="1.7"/><circle cx="218.6" cy="223.3" r="1.7"/><circle cx="230.2" cy="242.3" r="1.7"/><circle cx="226.9" cy="237.9" r="1.7"/></g>
+<text x="268" y="241" font-size="14" fill="#5A6377" font-weight="600" text-anchor="start">Noise</text>
+<circle cx="232" cy="312" r="27" fill="#F4F2FC" stroke="#5B43B8" stroke-width="1.5"/><ellipse cx="232" cy="312" rx="27" ry="10" fill="none" stroke="#C9C0EC"/><ellipse cx="232" cy="312" rx="10" ry="27" fill="none" stroke="#C9C0EC"/><circle cx="245" cy="300" r="5" fill="#5B43B8"/>
+
+<text x="268" y="317" font-size="14" fill="#5B43B8" font-weight="650" text-anchor="start">Skill code</text>
+<path d="M312 236H346L368 270M340 312H346L368 278" fill="none" stroke="#16203A" stroke-width="1.5"/><circle cx="372" cy="274" r="5" fill="#16203A"/>
+<path d="M379 274L438 274" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="410" y="263" font-size="14" fill="#5A6377" font-weight="500" text-anchor="middle">mix at t</text>
+<path d="M442 243.0h150v62h-150Z" fill="#16203A" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="517.0" y="274" font-size="14.5" fill="#fff" font-weight="650" text-anchor="middle">Flow network</text>
+<text x="517.0" y="291" font-size="13" fill="#fff" font-weight="450" text-anchor="middle">12 DiT blocks</text>
+<path d="M596 274L690 274" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="642" y="264" font-size="14" fill="#5B43B8" font-weight="600" text-anchor="middle">velocity</text>
+<path d="M694 249.0h150v50h-150Z" fill="#fff" stroke="#5A6377" stroke-dasharray="4 4" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="769.0" y="279" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">iMF loss</text>
+<path d="M442 330.0h150v40h-150Z" fill="#fff" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="517.0" y="355" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">Query encoder</text>
+<path d="M517 328L517 309" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="398" y="355" font-size="14" fill="#16203A" font-weight="600" text-anchor="end">Task</text>
+<path d="M406 350L438 350" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="860" y="270" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">Target: noise minus code,</text>
+<text x="860" y="288" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">plus a derivative correction</text>
+<path d="M0 392H1040" stroke="#DCE0EA"/>
+<text x="0" y="436" font-size="17" fill="#16203A" font-weight="700" text-anchor="start">Inference</text>
+<text x="0" y="458" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">One flow evaluation,</text>
+<text x="0" y="476" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">one greedy decode,</text>
+<text x="0" y="494" font-size="13.5" fill="#5A6377" font-weight="450" text-anchor="start">no skill bank.</text>
+<g fill="#7B849A" opacity=".75"><circle cx="235.4" cy="481.1" r="1.7"/><circle cx="229.9" cy="479.9" r="1.7"/><circle cx="245.2" cy="480.5" r="1.7"/><circle cx="252.2" cy="466.3" r="1.7"/><circle cx="235.7" cy="468.2" r="1.7"/><circle cx="226.4" cy="474.0" r="1.7"/><circle cx="237.4" cy="480.6" r="1.7"/><circle cx="240.6" cy="500.6" r="1.7"/><circle cx="244.5" cy="458.5" r="1.7"/><circle cx="237.2" cy="469.1" r="1.7"/><circle cx="229.3" cy="490.4" r="1.7"/><circle cx="232.5" cy="454.5" r="1.7"/><circle cx="238.4" cy="472.8" r="1.7"/><circle cx="222.1" cy="465.9" r="1.7"/><circle cx="228.1" cy="475.7" r="1.7"/><circle cx="230.3" cy="476.8" r="1.7"/><circle cx="255.2" cy="467.2" r="1.7"/><circle cx="226.1" cy="473.3" r="1.7"/><circle cx="247.1" cy="468.2" r="1.7"/><circle cx="250.8" cy="461.6" r="1.7"/><circle cx="223.6" cy="475.4" r="1.7"/><circle cx="225.5" cy="469.2" r="1.7"/><circle cx="240.0" cy="484.0" r="1.7"/><circle cx="236.3" cy="473.0" r="1.7"/><circle cx="249.8" cy="480.4" r="1.7"/><circle cx="232.4" cy="489.4" r="1.7"/><circle cx="225.1" cy="477.8" r="1.7"/><circle cx="242.3" cy="475.9" r="1.7"/><circle cx="228.7" cy="479.9" r="1.7"/><circle cx="229.1" cy="469.5" r="1.7"/><circle cx="223.7" cy="490.4" r="1.7"/><circle cx="229.0" cy="488.7" r="1.7"/><circle cx="239.2" cy="473.1" r="1.7"/><circle cx="242.3" cy="479.0" r="1.7"/><circle cx="236.4" cy="460.9" r="1.7"/><circle cx="235.8" cy="485.8" r="1.7"/><circle cx="240.4" cy="487.0" r="1.7"/><circle cx="251.4" cy="480.5" r="1.7"/><circle cx="256.7" cy="459.4" r="1.7"/><circle cx="232.4" cy="448.2" r="1.7"/><circle cx="244.0" cy="477.0" r="1.7"/><circle cx="253.6" cy="472.0" r="1.7"/><circle cx="212.7" cy="490.1" r="1.7"/><circle cx="220.2" cy="462.1" r="1.7"/><circle cx="233.1" cy="482.9" r="1.7"/><circle cx="229.4" cy="478.0" r="1.7"/></g>
+<text x="235" y="522" font-size="14" fill="#5A6377" font-weight="600" text-anchor="middle">One noise draw</text>
+<path d="M272 476L326 476" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M330 445.0h136v62h-136Z" fill="#fff" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="398.0" y="476" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">Flow network</text>
+<text x="398.0" y="493" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">1 evaluation</text>
+<path d="M470 476L508 476" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<circle cx="541" cy="476" r="27" fill="#F4F2FC" stroke="#5B43B8" stroke-width="1.5"/><ellipse cx="541" cy="476" rx="27" ry="10" fill="none" stroke="#C9C0EC"/><ellipse cx="541" cy="476" rx="10" ry="27" fill="none" stroke="#C9C0EC"/><circle cx="554" cy="464" r="5" fill="#5B43B8"/>
+<text x="541" y="522" font-size="14" fill="#5B43B8" font-weight="650" text-anchor="middle">Skill code</text>
+<text x="541" y="538" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">normalized</text>
+<path d="M572 476L602 476" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M606 456.0L718 445.0L718 507.0L606 496.0Z" fill="#fff" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="662.0" y="476" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">Decoder</text>
+<text x="662.0" y="493" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">+ projector</text>
+<path d="M722 476L752 476" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M756 442h54l16 16v52h-70Z" fill="#EDF6F4" stroke="#14786A" stroke-width="1.5" stroke-linejoin="round"/><path d="M810 442v16h16" fill="none" stroke="#14786A" stroke-width="1.5"/>
+<path d="M766 470h42" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M766 480h50" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<path d="M766 490h34" stroke="#14786A" stroke-width="2.5" opacity=".45"/>
+<text x="791" y="528" font-size="14" fill="#14786A" font-weight="650" text-anchor="middle">Readable skill</text>
+<path d="M830 476L868 476" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M872 445.0h116v62h-116Z" fill="#fff" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="930.0" y="476" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">Actor</text>
+<text x="930.0" y="493" font-size="13" fill="#5A6377" font-weight="450" text-anchor="middle">any LLM agent</text>
+<path d="M330 534.0h136v40h-136Z" fill="#fff" stroke="#16203A" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="398.0" y="559" font-size="14.5" fill="#16203A" font-weight="650" text-anchor="middle">Query encoder</text>
+<path d="M398 532L398 511" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="280" y="559" font-size="14" fill="#16203A" font-weight="600" text-anchor="end">Task</text>
+<path d="M288 554L326 554" fill="none" stroke="#16203A" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M264 566V588H930V512" fill="none" stroke="#5A6377" stroke-width="1.3" marker-end="url(#ah)"/><path d="M662 588V512" fill="none" stroke="#5A6377" stroke-width="1.3" marker-end="url(#ah)"/>
+</svg>
+  </div></figure>
+</section>
+
+<section id="results">
+  <h2>Results</h2>
+
+  <h3>Higher success on ALFWorld, in fewer steps</h3>
+  <p class="prose">With a frozen Qwen3-8B actor, SkillFM solves 82.1% of seen tasks and 84.3% of unseen tasks. LatentSkill, the strongest baseline, reaches 74.3% and 69.4%. SkillFM episodes average about 16 steps, against about 30 for LatentSkill.</p>
+  <div class="seg" id="alf-metric" role="group" aria-label="ALFWorld metric"><button type="button" data-m="sr">Success rate (%)</button><button type="button" data-m="step">Steps per episode</button></div>
+  <div class="pair">
+    <div class="chart"><h4>Seen tasks</h4><dl class="bars" id="alf-seen"></dl></div>
+    <div class="chart"><h4>Unseen tasks</h4><dl class="bars" id="alf-unseen"></dl></div>
+  </div>
+  <p class="note">Baseline scores are published results. SkillOS reports the seen split only, under its own evaluation protocol.</p>
+
+  <div class="pair">
+    <div>
+      <h3>One generator, many agents</h3>
+      <p>The skill is plain text, so other models can use it without retraining. ALFWorld success (%) rises by 21.53 to 43.43 points.</p>
+      <div class="key"><span style="--c:#fff;outline:0" class="k-open">Without skill</span><span style="--c:#5B43B8">With SkillFM</span></div>
+      <div><svg class="dumb" id="actors" role="img" aria-label="ALFWorld success rate without and with SkillFM skills. Mistral Small 4: 42.70 to 86.13. GPT-4o: 43.43 to 83.21. Llama-3.3-70B: 22.26 to 56.93. GPT-5.6-luna: 68.61 to 90.15."></svg></div>
+    </div>
+    <div>
+      <h3>Holds up when the bank is noisy</h3>
+      <p>We inject 25% irrelevant skills into the bank. SkillFM trains on that bank; the baseline retrieves from it by embedding similarity. Success or exact match (%).</p>
+      <div class="key"><span style="--c:#fff" class="k-open">Embedding retrieval</span><span style="--c:#5B43B8">SkillFM</span></div>
+      <div><svg class="dumb" id="noise" role="img" aria-label="With 25% irrelevant skills, retrieval versus SkillFM. ALFWorld unseen: 30.60 to 77.61. ALFWorld seen: 38.57 to 74.29. Multi-hop QA: 27.45 to 31.82. Single-hop QA: 42.20 to 45.73. WebShop: 15.20 to 18.40."></svg></div>
+    </div>
+  </div>
+
+  <div class="pair">
+    <div>
+      <h3>Search-QA</h3>
+      <p>Exact match (%), averaged over 3,125 questions from seven datasets.</p>
+      <dl class="bars" id="qa-bars"></dl>
+    </div>
+    <div>
+      <h3>Both parts matter</h3>
+      <p>Dropping codec training or bypassing the flow lowers every benchmark. ALFWorld falls the furthest.</p>
+      <div class="scroll"><table>
+        <thead><tr><th></th><th>SkillFM</th><th>No flow</th><th>No codec</th></tr></thead>
+        <tbody>
+          <tr><td>ALFWorld seen</td><td><b>82.14</b></td><td>25.00</td><td>10.00</td></tr>
+          <tr><td>ALFWorld unseen</td><td><b>84.33</b></td><td>23.13</td><td>16.42</td></tr>
+          <tr><td>WebShop</td><td><b>20.00</b></td><td>16.40</td><td>12.40</td></tr>
+          <tr><td>Search-QA</td><td><b>39.36</b></td><td>36.93</td><td>31.46</td></tr>
+        </tbody></table></div>
+      <h3>Stronger agents use the same skills better</h3>
+      <div class="scroll"><table>
+        <thead><tr><th>Qwen3 actor</th><th>4B</th><th>8B</th><th>32B</th></tr></thead>
+        <tbody>
+          <tr><td>ALFWorld</td><td>77.01</td><td>83.21</td><td>91.97</td></tr>
+          <tr><td>WebShop</td><td>14.60</td><td>20.00</td><td>21.60</td></tr>
+          <tr><td>Search-QA (macro)</td><td>36.26</td><td>39.94</td><td>43.00</td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <div class="tables">
+    <details><summary>ALFWorld by task type</summary><div class="scroll"><table>
+      <thead><tr><th>Method</th><th>Pick</th><th>Look</th><th>Clean</th><th>Heat</th><th>Cool</th><th>Pick two</th><th>Success</th><th>Steps</th></tr></thead><tbody id="t-alf"></tbody></table></div></details>
+    <details><summary>Search-QA by dataset</summary><div class="scroll"><table>
+      <thead><tr><th>Method</th><th>NQ</th><th>TriviaQA</th><th>PopQA</th><th>HotpotQA</th><th>2Wiki</th><th>MuSiQue</th><th>Bamboogle</th><th>Average</th></tr></thead><tbody id="t-qa"></tbody></table></div></details>
+    <details><summary>WebShop: 20.00% success, behind Reflexion and ahead of the other seven baselines</summary><div class="scroll"><table>
+      <thead><tr><th>Method</th><th>Success (%)</th><th>Score</th></tr></thead><tbody id="t-shop"></tbody></table></div>
+      <p class="note">SkillFM uses a Qwen3-8B actor. The baselines are published results with Qwen2.5-7B-Instruct.</p></details>
+  </div>
+</section>
+
+<section id="library">
+  <h2>Browse the training skills</h2>
+  <p class="prose">We release the 12,276 skills SkillFM learns from: 3,553 for ALFWorld, 4,000 for single-hop QA, 2,723 for multi-hop QA and 2,000 for WebShop. Here are ten from each.</p>
+  <div class="seg" id="lib-tabs" role="group" aria-label="Skill domain">
+    <button type="button" data-d="alfworld" aria-pressed="true">ALFWorld</button><button type="button" data-d="nq">Single-hop QA</button><button type="button" data-d="multihop">Multi-hop QA</button><button type="button" data-d="webshop">WebShop</button>
+  </div>
+  <div class="lib"><ul class="lib-list" id="lib-list"></ul><div class="lib-card" id="lib-card">Loading skills…</div></div>
+</section>
+
+<section id="citation">
+  <h2>Citation</h2>
+  <div class="bib"><button id="copy" type="button">Copy</button><pre id="bibtex">@misc{zhang2026skillfm,
+  title         = {SkillFM: Generating Skills for LLM Agents via Latent Flow Matching},
+  author        = {Zhang, Zuming and He, Jie and Zhang, Yizhe and Pan, Jeff Z.},
+  year          = {2026},
+  eprint        = {2609.39382},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2609.39382}
+}</pre></div>
+</section>
+
+</main>
+
+<footer>
+  <p>Numbers on this page come from <a href="https://arxiv.org/abs/2609.39382">arXiv 2609.39382</a>. Page structure inspired by <a href="https://auto-env-scaling.github.io/">AutoEnvScaling</a>.</p>
+</footer>
+
+<script src="js/latent.js"></script>
+<script src="js/stage.js"></script>
+<script src="js/trajectory.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/library.js"></script>
+</body>
+</html>
